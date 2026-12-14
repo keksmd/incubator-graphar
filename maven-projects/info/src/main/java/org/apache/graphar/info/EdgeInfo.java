@@ -179,44 +179,48 @@ public class EdgeInfo {
             return this;
         }
 
-        public EdgeInfo build() {
-            if (adjacentLists == null) {
-                adjacentLists = new HashMap<>();
+        private PropertyGroups buildPropertyGroups() {
+            if (propertyGroupsAsListTemp == null) {
+                return propertyGroups == null ? new PropertyGroups(List.of()) : propertyGroups;
+            }
+            if (propertyGroups == null) {
+                return new PropertyGroups(propertyGroupsAsListTemp);
             }
 
+            PropertyGroups result = propertyGroups;
+            for (PropertyGroup group : propertyGroupsAsListTemp) {
+                result = result.addPropertyGroupAsNew(group).orElse(result);
+            }
+            return result;
+        }
+
+        /**
+         * Builds a new EdgeInfo from the current configuration. Property groups are optional. This
+         * builder can be reused. Later changes do not affect previously built instances.
+         */
+        public EdgeInfo build() {
+            Map<AdjListType, AdjacentList> layouts = new HashMap<>();
+            if (adjacentLists != null) {
+                layouts.putAll(adjacentLists);
+            }
             if (adjacentListsAsListTemp != null) {
-                adjacentLists.putAll(
+                layouts.putAll(
                         adjacentListsAsListTemp.stream()
                                 .collect(
                                         Collectors.toUnmodifiableMap(
                                                 AdjacentList::getType, Function.identity())));
             }
 
-            if (propertyGroups == null && propertyGroupsAsListTemp != null) {
-                propertyGroups = new PropertyGroups(propertyGroupsAsListTemp);
-            } else if (propertyGroupsAsListTemp != null) {
-                propertyGroups =
-                        propertyGroupsAsListTemp.stream()
-                                .map(propertyGroups::addPropertyGroupAsNew)
-                                .filter(Optional::isPresent)
-                                .map(Optional::get)
-                                .reduce((first, second) -> second)
-                                .orElse(new PropertyGroups(new ArrayList<>()));
+            EdgeTriplet triplet = edgeTriplet;
+            if (triplet == null && srcType != null && edgeType != null && dstType != null) {
+                triplet = new EdgeTriplet(srcType, edgeType, dstType);
             }
 
-            if (edgeTriplet == null && srcType != null && edgeType != null && dstType != null) {
-                edgeTriplet = new EdgeTriplet(srcType, edgeType, dstType);
-            }
-
-            if (edgeTriplet == null) {
+            if (triplet == null) {
                 throw new IllegalArgumentException("Edge triplet is null");
             }
 
-            if (propertyGroups == null) {
-                throw new IllegalArgumentException("PropertyGroups is empty");
-            }
-
-            if (adjacentLists.isEmpty()) {
+            if (layouts.isEmpty()) {
                 throw new IllegalArgumentException("AdjacentLists is empty");
             }
 
@@ -232,24 +236,17 @@ public class EdgeInfo {
                                 + prefix);
             }
 
-            if (baseUri == null) {
-                baseUri = URI.create(prefix);
-            }
-
-            return new EdgeInfo(this);
+            return new EdgeInfo(
+                    triplet,
+                    chunkSize,
+                    srcChunkSize,
+                    dstChunkSize,
+                    directed,
+                    baseUri == null ? URI.create(prefix) : baseUri,
+                    version,
+                    Map.copyOf(layouts),
+                    buildPropertyGroups());
         }
-    }
-
-    private EdgeInfo(EdgeInfoBuilder builder) {
-        this.edgeTriplet = builder.edgeTriplet;
-        this.chunkSize = builder.chunkSize;
-        this.srcChunkSize = builder.srcChunkSize;
-        this.dstChunkSize = builder.dstChunkSize;
-        this.directed = builder.directed;
-        this.baseUri = builder.baseUri;
-        this.adjacentLists = builder.adjacentLists;
-        this.propertyGroups = builder.propertyGroups;
-        this.version = builder.version;
     }
 
     public EdgeInfo(
@@ -546,19 +543,7 @@ public class EdgeInfo {
         if (childPath == null) {
             throw new IllegalArgumentException("childPath must not be null");
         }
-        return asDirectoryUri(baseUri).resolve(asRelativeReference(childPath));
-    }
-
-    /**
-     * Returns the base URI in the directory form URI resolution requires, because resolving against
-     * a URI whose path has no trailing separator replaces its last segment.
-     */
-    private static URI asDirectoryUri(URI baseUri) {
-        String rawPath = baseUri.getRawPath();
-        if (rawPath == null) {
-            throw new IllegalArgumentException("baseUri must be hierarchical, but was " + baseUri);
-        }
-        return rawPath.endsWith("/") ? baseUri : URI.create(baseUri + "/");
+        return UriUtils.asDirectoryUri(baseUri).resolve(asRelativeReference(childPath));
     }
 
     /**

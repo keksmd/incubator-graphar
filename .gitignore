@@ -86,4 +86,6 @@ AGENTS.md
 tasks/
 deep-research-report.md
 plan.md
+
+# Maven flatten plugin output
 .flattened-pom.xml

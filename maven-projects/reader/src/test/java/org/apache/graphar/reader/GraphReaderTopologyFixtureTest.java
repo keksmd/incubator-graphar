@@ -105,8 +105,8 @@ public class GraphReaderTopologyFixtureTest {
         assertTopologyRequest(
                 physicalReader.requests.get(0),
                 "edge/person_knows_person/ordered_by_source/adj_list/part0/chunk0",
-                new RowRange(0, 667),
-                2L);
+                new RowRange(0, 2),
+                null);
     }
 
     @Test

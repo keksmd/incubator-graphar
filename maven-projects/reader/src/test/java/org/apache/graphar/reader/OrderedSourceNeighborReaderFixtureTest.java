@@ -21,7 +21,6 @@ package org.apache.graphar.reader;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -43,20 +42,25 @@ import org.junit.Test;
 
 public class OrderedSourceNeighborReaderFixtureTest {
     @Test
-    public void rejectsPartialNeighborsWhenTheLegacyAdjacencyHasNoOffsetIndex() throws Exception {
+    public void slicesPartialNeighborsWhenTheLegacyAdjacencyHasNoOffsetIndex() throws Exception {
         CapturingPhysicalReader physicalReader = new CapturingPhysicalReader(parquetReader());
         OrderedSourceNeighborReader reader =
                 new OrderedSourceNeighborReader(loadEdgeInfo(), fixtureRoot(), physicalReader);
 
+        long count = 0;
         try (NeighborCursor cursor = reader.neighbors(297)) {
-            UnsupportedOperationException error =
-                    assertThrows(UnsupportedOperationException.class, cursor::next);
-            assertEquals(
-                    "A partial row-group range requires a Parquet Offset Index; refusing JVM fallback.",
-                    error.getMessage());
+            while (cursor.next()) {
+                count++;
+            }
+            assertTrue(
+                    cursor.reports().stream()
+                            .anyMatch(
+                                    report ->
+                                            report.declined().contains(ReadCapability.ROW_RANGE)));
         }
 
-        assertEquals(2, physicalReader.requests.size());
+        assertEquals(53L, count);
+        assertEquals(3, physicalReader.requests.size());
         assertRequest(
                 physicalReader.requests.get(0),
                 "edge/person_knows_person/ordered_by_source/offset/chunk2",

@@ -24,7 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
-/** One topology row and its GraphAr edge properties. */
+/** One topology row and its selected GraphAr edge properties. */
 public final class GraphEdge {
     private final long source;
     private final long destination;
@@ -39,17 +39,29 @@ public final class GraphEdge {
                                 Objects.requireNonNull(properties, "Properties cannot be null.")));
     }
 
-    /** Returns the source vertex ID. */
+    /**
+     * Returns the source vertex ID.
+     *
+     * @return the source vertex ID
+     */
     public long source() {
         return source;
     }
 
-    /** Returns the destination vertex ID. */
+    /**
+     * Returns the destination vertex ID.
+     *
+     * @return the destination vertex ID
+     */
     public long destination() {
         return destination;
     }
 
-    /** Returns all declared property values, including nullable values. */
+    /**
+     * Returns the selected property values, including null values.
+     *
+     * @return the property values by name
+     */
     public Map<String, Object> properties() {
         return properties;
     }

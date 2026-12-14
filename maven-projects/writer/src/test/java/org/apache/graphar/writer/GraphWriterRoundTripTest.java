@@ -54,7 +54,6 @@ import org.apache.graphar.io.parquet.ParquetPhysicalReader;
 import org.apache.graphar.io.parquet.ParquetPhysicalWriter;
 import org.apache.graphar.reader.EdgeCursor;
 import org.apache.graphar.reader.GraphReader;
-import org.apache.graphar.reader.NeighborCursor;
 import org.apache.graphar.storage.local.LocalStorage;
 import org.junit.Rule;
 import org.junit.Test;
@@ -224,7 +223,7 @@ public class GraphWriterRoundTripTest {
 
     private static List<Long> neighbors(GraphReader reader, long source) throws IOException {
         List<Long> values = new ArrayList<>();
-        try (NeighborCursor cursor = reader.edge("person", "knows", "person").neighbors(source)) {
+        try (EdgeCursor cursor = reader.edge("person", "knows", "person").neighbors(source)) {
             while (cursor.next()) values.add(cursor.destination());
         }
         return values;

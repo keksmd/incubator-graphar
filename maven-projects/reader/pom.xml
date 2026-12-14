@@ -47,6 +47,11 @@
     <dependencies>
         <dependency>
             <groupId>org.apache.graphar</groupId>
+            <artifactId>graphar-info</artifactId>
+            <version>${graphar.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.graphar</groupId>
             <artifactId>graphar-core</artifactId>
             <version>${graphar.version}</version>
         </dependency>

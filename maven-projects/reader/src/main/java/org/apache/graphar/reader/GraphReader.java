@@ -28,14 +28,26 @@ import org.apache.graphar.info.type.AdjListType;
 import org.apache.graphar.io.PhysicalReader;
 import org.apache.graphar.storage.Storage;
 
-/** Graph-facing entry point for the first pure-Java ordered-topology read path. */
+/**
+ * Entry point for reading the topology and edge properties of a GraphAr dataset without JNI.
+ * Metadata comes from {@code graphar-info}, chunk arithmetic from {@code graphar-core}, GraphAr
+ * control files from a {@link Storage}, and every data chunk from a format-specific {@link
+ * PhysicalReader}.
+ */
 public final class GraphReader {
     private final GraphInfo graphInfo;
     private final URI datasetRoot;
     private final Storage storage;
     private final PhysicalReader physicalReader;
 
-    /** Opens a graph whose metadata has already been loaded by {@code graphar-info}. */
+    /**
+     * Opens a graph whose metadata is already loaded.
+     *
+     * @param graphInfo the graph metadata
+     * @param datasetRoot the directory that relative chunk paths resolve against
+     * @param storage the storage that holds the GraphAr control files
+     * @param physicalReader the reader for adjacency, offset and edge property chunks
+     */
     public GraphReader(
             GraphInfo graphInfo, URI datasetRoot, Storage storage, PhysicalReader physicalReader) {
         this.graphInfo = Objects.requireNonNull(graphInfo, "Graph info cannot be null.");
@@ -45,32 +57,46 @@ public final class GraphReader {
                 Objects.requireNonNull(physicalReader, "Physical reader cannot be null.");
     }
 
-    /** Loads GraphAr metadata and opens a graph rooted at its declared base URI. */
+    /**
+     * Loads graph metadata and opens the graph rooted at its declared base URI.
+     *
+     * @param graphYamlUri the graph YAML file
+     * @param loader the metadata loader
+     * @param storage the storage that holds the GraphAr control files
+     * @param physicalReader the reader for adjacency, offset and edge property chunks
+     * @return the opened graph
+     * @throws IOException if the metadata cannot be loaded
+     */
     public static GraphReader open(
             URI graphYamlUri,
-            GraphInfoLoader graphInfoLoader,
+            GraphInfoLoader loader,
             Storage storage,
             PhysicalReader physicalReader)
             throws IOException {
         Objects.requireNonNull(graphYamlUri, "Graph YAML URI cannot be null.");
         GraphInfo loaded =
-                Objects.requireNonNull(graphInfoLoader, "Graph info loader cannot be null.")
+                Objects.requireNonNull(loader, "Graph info loader cannot be null.")
                         .loadGraphInfo(graphYamlUri);
         return new GraphReader(loaded, loaded.getBaseUri(), storage, physicalReader);
     }
 
-    /** Returns the immutable metadata that defines this graph. */
+    /**
+     * Returns the metadata that defines this graph.
+     *
+     * @return the graph metadata
+     */
     public GraphInfo graphInfo() {
         return graphInfo;
     }
 
-    /** Opens a reader for the supplied GraphAr vertex type. */
-    public VertexReader vertex(String vertexType) {
-        return new VertexReader(
-                graphInfo.getVertexInfo(vertexType), datasetRoot, storage, physicalReader);
-    }
-
-    /** Opens an ordered-by-source reader for the supplied GraphAr edge triplet. */
+    /**
+     * Opens the {@code ordered_by_source} adjacency of one declared edge type.
+     *
+     * @param srcType the source vertex type
+     * @param edgeType the edge type
+     * @param dstType the destination vertex type
+     * @return the edge reader
+     */
     public OrderedSourceEdgeReader edge(String srcType, String edgeType, String dstType) {
         return new OrderedSourceEdgeReader(
                 graphInfo.getEdgeInfo(srcType, edgeType, dstType),
@@ -79,7 +105,26 @@ public final class GraphReader {
                 physicalReader);
     }
 
-    /** Opens any declared GraphAr adjacency layout with topology and edge-property joins. */
+    /**
+     * Opens a reader for a vertex type.
+     *
+     * @param vertexType the vertex type
+     * @return the vertex reader
+     */
+    public VertexReader vertex(String vertexType) {
+        return new VertexReader(
+                graphInfo.getVertexInfo(vertexType), datasetRoot, storage, physicalReader);
+    }
+
+    /**
+     * Opens any declared adjacency layout of an edge type, joined with its edge properties.
+     *
+     * @param srcType the source vertex type
+     * @param edgeType the edge type
+     * @param dstType the destination vertex type
+     * @param layout the adjacency layout to read
+     * @return the edge layout reader
+     */
     public EdgeLayoutReader edge(
             String srcType, String edgeType, String dstType, AdjListType layout) {
         return new EdgeLayoutReader(
