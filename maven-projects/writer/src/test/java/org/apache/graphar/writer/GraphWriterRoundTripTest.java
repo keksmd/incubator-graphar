@@ -174,6 +174,47 @@ public class GraphWriterRoundTripTest {
                                 "edge/person_knows_person/ordered_by_source/vertex_count")));
     }
 
+    @Test
+    public void sortsEdgesBySourceThenDestinationWhateverTheInputOrderAndRunSize()
+            throws Exception {
+        Path rootPath = temporaryFolder.newFolder("sorted").toPath();
+        URI root = rootPath.toUri();
+        GraphDefinition definition = graphDefinition(root);
+        LocalStorage storage = new LocalStorage();
+        GraphWriter writer =
+                new GraphWriter(
+                        definition.graphInfo,
+                        root,
+                        storage,
+                        new ParquetPhysicalWriter(storage),
+                        WriteMode.OVERWRITE);
+        List<EdgeRecord> reversed =
+                List.of(
+                        new EdgeRecord(4, 2, Map.of("weight", 6.0)),
+                        new EdgeRecord(2, 3, Map.of("weight", 5.0)),
+                        new EdgeRecord(2, 1, Map.of("weight", 4.0)),
+                        new EdgeRecord(2, 0, Map.of("weight", 3.0)),
+                        new EdgeRecord(0, 4, Map.of("weight", 2.0)),
+                        new EdgeRecord(0, 1, Map.of("weight", 1.0)));
+
+        writer.writeEdgeLayout(
+                definition.edgeInfo,
+                AdjListType.ordered_by_source,
+                8,
+                reversed,
+                new EdgeWriteOptions(1));
+        URI graphYaml = root.resolve("tiny.graph.yml");
+        writer.writeMetadata(graphYaml);
+
+        GraphReader reader =
+                GraphReader.open(
+                        graphYaml,
+                        new LocalFileSystemStringGraphInfoLoader(),
+                        storage,
+                        new ParquetPhysicalReader(storage));
+        assertEquals(List.of("0:1", "0:4", "2:0", "2:1", "2:3", "4:2"), scan(reader));
+    }
+
     private static GraphDefinition graphDefinition(URI root) {
         PropertyGroup vertexGroup =
                 new PropertyGroup(

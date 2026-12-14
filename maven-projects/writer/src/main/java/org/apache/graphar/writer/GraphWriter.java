@@ -640,7 +640,9 @@ public final class GraphWriter {
                     break;
                 }
                 peakRecords = Math.max(peakRecords, records.size());
-                records.sort(Comparator.comparingLong(record -> aligned(record, layout)));
+                records.sort(
+                        Comparator.comparingLong((EdgeRecord record) -> aligned(record, layout))
+                                .thenComparingLong(record -> other(record, layout)));
                 Path run =
                         workDirectory.resolve(
                                 "partition-" + partition + "-run-" + runs.size() + ".bin");
@@ -666,6 +668,7 @@ public final class GraphWriter {
         PriorityQueue<RunHead> heads =
                 new PriorityQueue<>(
                         Comparator.comparingLong((RunHead head) -> aligned(head.record, layout))
+                                .thenComparingLong(head -> other(head.record, layout))
                                 .thenComparingInt(head -> head.run));
         try {
             for (int index = 0; index < runs.size(); index++) {
@@ -909,6 +912,10 @@ public final class GraphWriter {
 
     private static long aligned(EdgeRecord record, AdjListType layout) {
         return layout.getAlignedBy().equals("src") ? record.source() : record.destination();
+    }
+
+    private static long other(EdgeRecord record, AdjListType layout) {
+        return layout.getAlignedBy().equals("src") ? record.destination() : record.source();
     }
 
     private static List<PropertyGroup> edgePropertyGroups(EdgeInfo edgeInfo) {
