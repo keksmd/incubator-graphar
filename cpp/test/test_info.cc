@@ -107,10 +107,10 @@ TEST_CASE_METHOD(GlobalFixture,
     REQUIRE(graph_info->Save((output_path / "ldbc_sample.graph.yaml").string())
                 .ok());
     REQUIRE(graph_info->GetVertexInfo("person")
-                ->Save((output_path / "person.vertex.yaml").string())
+                ->Save((output_path / "person.vertex.yml").string())
                 .ok());
     REQUIRE(graph_info->GetEdgeInfo("person", "knows", "person")
-                ->Save((output_path / "person_knows_person.edge.yaml").string())
+                ->Save((output_path / "person_knows_person.edge.yml").string())
                 .ok());
   }
 }
@@ -974,7 +974,7 @@ TEST_CASE_METHOD(GlobalFixture, "GraphInfo") {
     auto dump_result = graph_info->Dump();
     REQUIRE(dump_result.status().ok());
     std::string expected = R"(edges: 
-  - person_knows_person.edge.yaml
+  - person_knows_person.edge.yml
 extra_info: 
   - key: category
     value: test graph
@@ -982,7 +982,7 @@ name: test_graph
 prefix: test_graph/
 version: gar/v1
 vertices: 
-  - test_vertex.vertex.yaml
+  - test_vertex.vertex.yml
 )";
     REQUIRE(dump_result.value() == expected);
     auto graph_info_empty_version =
