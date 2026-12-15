@@ -29,14 +29,17 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeSet;
 import org.apache.graphar.core.ChunkMath;
+import org.apache.graphar.info.Property;
+import org.apache.graphar.info.PropertyGroup;
 import org.apache.graphar.info.VertexInfo;
 import org.apache.graphar.io.PhysicalReader;
 import org.apache.graphar.io.RowRange;
 import org.apache.graphar.storage.Storage;
 
 /**
- * Reads one declared GraphAr vertex type. Property groups are joined by physical row position, and
- * selected vertices are translated into the smallest set of chunk row ranges that covers them.
+ * Reads one GraphAr vertex type. The property groups of a vertex chunk are aligned by row position,
+ * so a range of vertex indices is translated into the row range of each touched chunk and requested
+ * from only the property group chunks that hold a selected property.
  */
 public final class VertexReader {
     private final VertexInfo vertexInfo;
@@ -56,141 +59,200 @@ public final class VertexReader {
                 Objects.requireNonNull(physicalReader, "Physical reader cannot be null.");
     }
 
-    /** Returns the immutable metadata that defines this vertex type. */
+    /**
+     * Returns the metadata that defines this vertex type.
+     *
+     * @return the vertex metadata
+     */
     public VertexInfo vertexInfo() {
         return vertexInfo;
     }
 
-    /** Returns the declared number of vertices of this type. */
+    /**
+     * Returns the number of vertices recorded for this vertex type.
+     *
+     * @return the vertex count
+     * @throws IOException if the count file cannot be read
+     */
     public long vertexCount() throws IOException {
         return ControlFileReader.readNonNegativeLong(
                 storage, DatasetUris.resolve(datasetRoot, vertexInfo.getVerticesNumFileUri()));
     }
 
-    /** Reads every declared property of one vertex. */
-    public Map<String, Object> properties(long vertexId) throws IOException {
-        return properties(vertexId, VertexPropertyCursor.allPropertyNames(vertexInfo));
-    }
-
-    /** Reads only the requested properties of one vertex. */
-    public Map<String, Object> properties(long vertexId, Collection<String> properties)
-            throws IOException {
-        Map<Long, Map<String, Object>> read = properties(List.of(vertexId), properties);
-        Map<String, Object> values = read.get(vertexId);
-        if (values == null) {
-            throw new IllegalArgumentException(
-                    "GraphAr vertex chunk does not contain vertex " + vertexId + '.');
-        }
-        return values;
+    /**
+     * Opens a cursor over every vertex in index order with the requested properties. Chunks are
+     * opened one at a time as the cursor advances.
+     *
+     * @param properties the vertex property names to read; may be empty
+     * @return the vertex cursor
+     * @throws IOException if the count file cannot be read
+     * @throws IllegalArgumentException if a property is blank, duplicated or undeclared
+     */
+    public VertexCursor scan(Collection<String> properties) throws IOException {
+        return scan(0, vertexCount(), properties);
     }
 
     /**
-     * Reads the requested properties of several vertices. Consecutive vertices inside one chunk are
-     * requested as a single physical row range, so a batch read never degrades into one request per
-     * vertex.
+     * Opens a cursor over every vertex in index order with all declared properties.
+     *
+     * @return the vertex cursor
+     * @throws IOException if the count file cannot be read
+     */
+    public VertexCursor scan() throws IOException {
+        return scan(allPropertyNames());
+    }
+
+    /**
+     * Opens a cursor over the first vertices in index order with the requested properties. Chunks
+     * beyond the limit are not opened.
+     *
+     * @param properties the vertex property names to read; may be empty
+     * @param limit the largest number of vertices to return
+     * @return the vertex cursor
+     * @throws IOException if the count file cannot be read
+     * @throws IllegalArgumentException if the limit is negative, or if a property is blank,
+     *     duplicated or undeclared
+     */
+    public VertexCursor scan(Collection<String> properties, long limit) throws IOException {
+        if (limit < 0) {
+            throw new IllegalArgumentException("Vertex limit cannot be negative.");
+        }
+        return scan(0, Math.min(limit, vertexCount()), properties);
+    }
+
+    /**
+     * Opens a cursor over the vertices of a half-open index range with the requested properties.
+     * Only the chunks the range touches are requested, and only the needed rows of each.
+     *
+     * @param begin the first vertex ID, inclusive
+     * @param endExclusive the vertex ID after the last one
+     * @param properties the vertex property names to read; may be empty
+     * @return the vertex cursor
+     * @throws IOException if the count file cannot be read
+     * @throws IllegalArgumentException if the range is negative, reversed or beyond the vertex
+     *     count, or if a property is blank, duplicated or undeclared
+     */
+    public VertexCursor scan(long begin, long endExclusive, Collection<String> properties)
+            throws IOException {
+        List<PropertySelection> selections =
+                PropertySelection.select(vertexInfo.getPropertyGroups(), properties);
+        long count = vertexCount();
+        if (begin < 0 || endExclusive < begin || endExclusive > count) {
+            throw new IllegalArgumentException(
+                    "Vertex range ["
+                            + begin
+                            + ", "
+                            + endExclusive
+                            + ") is outside the "
+                            + count
+                            + " vertices of "
+                            + vertexInfo.getType()
+                            + ".");
+        }
+        return open(begin, endExclusive, selections);
+    }
+
+    private VertexCursor open(long begin, long endExclusive, List<PropertySelection> selections) {
+        List<VertexCursor.Segment> segments = new ArrayList<>();
+        if (!selections.isEmpty() && begin < endExclusive) {
+            long chunkSize = vertexInfo.getChunkSize();
+            long lastChunk = ChunkMath.chunkIndex(endExclusive - 1, chunkSize);
+            for (long chunk = ChunkMath.chunkIndex(begin, chunkSize); chunk <= lastChunk; chunk++) {
+                long chunkStart = Math.multiplyExact(chunk, chunkSize);
+                long start = Math.max(begin, chunkStart) - chunkStart;
+                long end = Math.min(endExclusive - chunkStart, chunkSize);
+                segments.add(new VertexCursor.Segment(chunk, new RowRange(start, end)));
+            }
+        }
+        return new VertexCursor(
+                vertexInfo, datasetRoot, physicalReader, segments, selections, begin, endExclusive);
+    }
+
+    /**
+     * Reads every declared property of one vertex through a one-row range.
+     *
+     * @param vertexId the vertex ID
+     * @return the property values by name, including null values
+     * @throws IOException if a chunk cannot be read
+     * @throws IllegalArgumentException if the ID is negative or not below the vertex count
+     */
+    public Map<String, Object> properties(long vertexId) throws IOException {
+        return properties(vertexId, allPropertyNames());
+    }
+
+    /**
+     * Reads the requested properties of one vertex through a one-row range.
+     *
+     * @param vertexId the vertex ID
+     * @param properties the vertex property names to read; may be empty
+     * @return the property values by name, including null values
+     * @throws IOException if a chunk cannot be read
+     * @throws IllegalArgumentException if the ID is negative or not below the vertex count, or if a
+     *     property is blank, duplicated or undeclared
+     */
+    public Map<String, Object> properties(long vertexId, Collection<String> properties)
+            throws IOException {
+        if (vertexId < 0) {
+            throw new IllegalArgumentException("Vertex ID cannot be negative: " + vertexId);
+        }
+        try (VertexCursor cursor = scan(vertexId, Math.addExact(vertexId, 1), properties)) {
+            if (!cursor.next()) {
+                throw new IllegalArgumentException("Vertex ID is not below the vertex count.");
+            }
+            return cursor.vertex().properties();
+        }
+    }
+
+    /**
+     * Reads the requested properties of several vertices. Consecutive vertices of one chunk are
+     * requested as a single row range, so a batch never degrades into one request per vertex.
+     *
+     * @param vertexIds the vertex IDs, in any order; duplicates are read once
+     * @param properties the vertex property names to read; may be empty
+     * @return the property values of each vertex, in ascending ID order
+     * @throws IOException if a chunk cannot be read
+     * @throws IllegalArgumentException if an ID is negative or not below the vertex count, or if a
+     *     property is blank, duplicated or undeclared
      */
     public Map<Long, Map<String, Object>> properties(
             Collection<Long> vertexIds, Collection<String> properties) throws IOException {
         Objects.requireNonNull(vertexIds, "Vertex IDs cannot be null.");
-        long vertexCount = vertexCount();
+        List<PropertySelection> selections =
+                PropertySelection.select(vertexInfo.getPropertyGroups(), properties);
+        long count = vertexCount();
         TreeSet<Long> selected = new TreeSet<>();
         for (Long vertexId : vertexIds) {
             Objects.requireNonNull(vertexId, "Vertex IDs cannot contain null.");
-            requireVertexId(vertexId, vertexCount);
+            if (vertexId < 0 || vertexId >= count) {
+                throw new IllegalArgumentException(
+                        "Vertex ID is outside this vertex type: " + vertexId + '.');
+            }
             selected.add(vertexId);
         }
         Map<Long, Map<String, Object>> result = new LinkedHashMap<>();
-        if (selected.isEmpty()) {
-            return result;
-        }
-        try (VertexPropertyCursor cursor =
-                new VertexPropertyCursor(
-                        vertexInfo,
-                        datasetRoot,
-                        physicalReader,
-                        runs(selected),
-                        properties,
-                        Long.MAX_VALUE)) {
-            while (cursor.next()) {
-                GraphVertex vertex = cursor.vertex();
-                result.put(vertex.id(), vertex.properties());
+        while (!selected.isEmpty()) {
+            long begin = selected.pollFirst();
+            long end = begin + 1;
+            while (!selected.isEmpty() && selected.first() == end) {
+                selected.pollFirst();
+                end++;
             }
-        }
-        if (!result.keySet().equals(selected)) {
-            throw new IllegalArgumentException(
-                    "GraphAr vertex chunks did not return every selected vertex.");
+            try (VertexCursor cursor = open(begin, end, selections)) {
+                while (cursor.next()) {
+                    result.put(cursor.vertex().id(), cursor.vertex().properties());
+                }
+            }
         }
         return result;
     }
 
-    /** Opens a cursor over every vertex of this type with all declared properties. */
-    public VertexPropertyCursor scan() throws IOException {
-        return scan(VertexPropertyCursor.allPropertyNames(vertexInfo), Long.MAX_VALUE);
-    }
-
-    /** Opens a cursor over every vertex with only the requested properties. */
-    public VertexPropertyCursor scan(Collection<String> properties) throws IOException {
-        return scan(properties, Long.MAX_VALUE);
-    }
-
-    /**
-     * Opens a bounded cursor over vertices in ascending index order. The limit is applied before
-     * opening chunks that cannot contribute rows.
-     */
-    public VertexPropertyCursor scan(Collection<String> properties, long limit) throws IOException {
-        if (limit < 0) {
-            throw new IllegalArgumentException("Vertex limit cannot be negative.");
-        }
-        long vertexCount = vertexCount();
-        long chunkSize = vertexInfo.getChunkSize();
-        long chunkCount = ChunkMath.chunkCount(vertexCount, chunkSize);
-        List<VertexPropertyCursor.Segment> segments = new ArrayList<>();
-        long remaining = limit;
-        for (long chunk = 0; chunk < chunkCount && remaining > 0; chunk++) {
-            long rows = Math.min(chunkSize, vertexCount - Math.multiplyExact(chunk, chunkSize));
-            rows = Math.min(rows, remaining);
-            segments.add(new VertexPropertyCursor.Segment(chunk, new RowRange(0, rows)));
-            remaining -= rows;
-        }
-        return new VertexPropertyCursor(
-                vertexInfo, datasetRoot, physicalReader, segments, properties, limit);
-    }
-
-    private List<VertexPropertyCursor.Segment> runs(TreeSet<Long> selected) {
-        long chunkSize = vertexInfo.getChunkSize();
-        List<VertexPropertyCursor.Segment> segments = new ArrayList<>();
-        long runStart = -1;
-        long previous = -1;
-        for (long vertexId : selected) {
-            boolean continues =
-                    runStart >= 0
-                            && vertexId == previous + 1
-                            && ChunkMath.chunkIndex(vertexId, chunkSize)
-                                    == ChunkMath.chunkIndex(runStart, chunkSize);
-            if (!continues) {
-                if (runStart >= 0) {
-                    segments.add(segment(runStart, previous, chunkSize));
-                }
-                runStart = vertexId;
+    private List<String> allPropertyNames() {
+        List<String> names = new ArrayList<>();
+        for (PropertyGroup group : vertexInfo.getPropertyGroups()) {
+            for (Property property : group) {
+                names.add(property.getName());
             }
-            previous = vertexId;
         }
-        segments.add(segment(runStart, previous, chunkSize));
-        return segments;
-    }
-
-    private static VertexPropertyCursor.Segment segment(
-            long runStart, long runEnd, long chunkSize) {
-        long chunk = ChunkMath.chunkIndex(runStart, chunkSize);
-        long start = ChunkMath.offsetInChunk(runStart, chunkSize);
-        return new VertexPropertyCursor.Segment(
-                chunk, new RowRange(start, start + (runEnd - runStart) + 1));
-    }
-
-    private static void requireVertexId(long vertexId, long vertexCount) {
-        if (vertexId < 0 || vertexId >= vertexCount) {
-            throw new IllegalArgumentException(
-                    "Vertex ID is outside this vertex type: " + vertexId + '.');
-        }
+        return names;
     }
 }

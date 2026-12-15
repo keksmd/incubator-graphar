@@ -239,6 +239,23 @@ std::shared_ptr<arrow::Array> GetArrowArrayByChunkIndex(
 Result<const void*> GetArrowArrayData(
     std::shared_ptr<arrow::Array> const& array);
 
+/**
+ * @brief Get a single contiguous array holding all the values of a chunked
+ * array. If the chunked array has exactly one chunk, it is returned as is;
+ * otherwise all the chunks are concatenated (an empty array is returned when
+ * there are no chunks).
+ */
+Result<std::shared_ptr<arrow::Array>> CombineChunkedArray(
+    std::shared_ptr<arrow::ChunkedArray> const& chunked_array);
+
+/**
+ * @brief Get an array holding only the first value of a chunked array,
+ * skipping leading empty chunks. Returns an IndexError if the chunked array
+ * contains no values.
+ */
+Result<std::shared_ptr<arrow::Array>> GetFirstValueAsArray(
+    std::shared_ptr<arrow::ChunkedArray> const& chunked_array);
+
 static std::string ConcatStringWithDelimiter(
     const std::vector<std::string>& str_vec, const std::string& delimiter) {
   return std::accumulate(
@@ -265,7 +282,7 @@ static arrow::Status OpenParquetArrowReader(
     std::unique_ptr<parquet::arrow::FileReader>* parquet_reader) {
   std::shared_ptr<arrow::io::RandomAccessFile> input;
   ARROW_ASSIGN_OR_RAISE(input, arrow::io::ReadableFile::Open(file_path));
-#if defined(ARROW_VERSION) && ARROW_VERSION <= 20000000
+#if defined(ARROW_VERSION) && ARROW_VERSION < 19000000
   ARROW_RETURN_NOT_OK(parquet::arrow::OpenFile(input, pool, parquet_reader));
 #else
   ARROW_ASSIGN_OR_RAISE(auto reader, parquet::arrow::OpenFile(input, pool));

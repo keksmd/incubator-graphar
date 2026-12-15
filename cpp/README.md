@@ -24,7 +24,7 @@ Building requires:
   sufficient. For MacOS, at least clang 5 is required
 - CMake 3.5 or higher
 - On Linux and macOS, ``make`` build utilities
-- Apache Arrow C++ (>= 12.0.0, requires `arrow-dev`, `arrow-dataset`, `arrow-acero` and `parquet` modules) for Arrow filesystem support. You can refer to [Apache Arrow Installation](https://arrow.apache.org/install/) to install the required modules.
+- Apache Arrow C++ (>= 13.0.0, requires `arrow-dev`, `arrow-dataset`, `arrow-acero` and `parquet` modules; since Arrow 26.0.0 also `arrow-s3` for S3 support) for Arrow filesystem support. You can refer to [Apache Arrow Installation](https://arrow.apache.org/install/) to install the required modules.
 
 Dependencies for optional features:
 
@@ -133,7 +133,23 @@ Extra Build Options:
 
 1. `-DGRAPHAR_BUILD_STATIC=ON`: Build GraphAr as static libraries.
 2. `-DUSE_STATIC_ARROW=ON`: Link arrow static library to build GraphAr. If set this option, the option `GRAPHAR_BUILD_STATIC=ON` will be set.
-3. `-DGRAPHAR_ENABLE_SANITIZER=ON|OFF`: Enable AddressSanitizer for Debug builds only (default: `ON`).
+3. `-DGRAPHAR_ENABLE_SANITIZER=ON|OFF`: Enable AddressSanitizer for Debug builds only (default: `ON` for a top-level build, `OFF` when used as a subproject).
+4. `-DGRAPHAR_ENABLE_WERROR=ON|OFF`: Treat compiler warnings as errors (default: `ON` for a top-level build, `OFF` when used as a subproject).
+5. `-DGRAPHAR_INSTALL=ON|OFF`: Generate install rules (default: `ON` for a top-level build, `OFF` when used as a subproject).
+
+### Using GraphAr as a subproject
+GraphAr can be embedded into another CMake project with `add_subdirectory()`. In that case it does not
+touch `CMAKE_BUILD_TYPE`, does not enable `-Werror`/ASan or install rules by default, and the `graphar`
+target carries its usage requirements (include directories, C++ standard, Arrow dependencies), so
+linking against it is enough:
+
+```cmake
+add_subdirectory(path/to/graphar/cpp graphar)
+target_link_libraries(my_target PRIVATE graphar)
+```
+
+With `-DGRAPHAR_BUILD_STATIC=ON` the static library is built with position independent code, so it can
+be linked into a shared library or a language extension module.
 
 ### Building with Arrow from source
 In case you want to build GraphAr as single static library including all dependencies, we include a [apache-arrow.cmake](cmake/apache-arrow.cmake) file that allows you to build Arrow and its dependencies from source and link it statically. To do this, you can follow the steps below:

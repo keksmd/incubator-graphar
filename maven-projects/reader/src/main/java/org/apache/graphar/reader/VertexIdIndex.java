@@ -100,7 +100,7 @@ public final class VertexIdIndex {
         String[] keys = new String[capacity];
         long[] indexes = new long[capacity];
         int size = 0;
-        try (VertexPropertyCursor cursor = reader.scan(List.of(idProperty))) {
+        try (VertexCursor cursor = reader.scan(List.of(idProperty))) {
             while (cursor.next()) {
                 GraphVertex vertex = cursor.vertex();
                 Object value = vertex.property(idProperty);

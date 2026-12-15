@@ -41,17 +41,30 @@ public final class GraphVertex {
                                         properties, "Vertex properties cannot be null.")));
     }
 
-    /** Returns the internal GraphAr vertex index. */
+    /**
+     * Returns the internal GraphAr vertex index.
+     *
+     * @return the vertex ID
+     */
     public long id() {
         return id;
     }
 
-    /** Returns the selected property values in declaration order. */
+    /**
+     * Returns the selected property values, including null values, in declaration order.
+     *
+     * @return the property values by name
+     */
     public Map<String, Object> properties() {
         return properties;
     }
 
-    /** Returns one selected property value, or {@code null} when it was not projected. */
+    /**
+     * Returns one selected property value.
+     *
+     * @param name the property name
+     * @return the value, or {@code null} when the property is null or was not selected
+     */
     public Object property(String name) {
         return properties.get(name);
     }

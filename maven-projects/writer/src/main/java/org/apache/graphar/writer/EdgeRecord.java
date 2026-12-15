@@ -24,32 +24,54 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
-/** One topology row and its edge properties, aligned by its physical GraphAr row position. */
+/** One edge and its property values, aligned by the physical row it is written to. */
 public final class EdgeRecord {
     private final long source;
     private final long destination;
     private final Map<String, Object> properties;
 
-    /** Creates an edge with immutable scalar property values keyed by GraphAr property name. */
+    /**
+     * Creates an edge.
+     *
+     * <p>The property map is copied. It may hold null values, which are accepted only for
+     * properties that the edge metadata declares nullable.
+     *
+     * @param source the source vertex ID
+     * @param destination the destination vertex ID
+     * @param properties the value of every edge property, keyed by GraphAr property name
+     */
     public EdgeRecord(long source, long destination, Map<String, Object> properties) {
         this.source = source;
         this.destination = destination;
-        // Edge properties may be nullable. Map.copyOf would reject those values even when
-        // EdgeInfo explicitly declares the corresponding property nullable.
         this.properties =
                 Collections.unmodifiableMap(
                         new LinkedHashMap<>(
                                 Objects.requireNonNull(properties, "Properties cannot be null.")));
     }
 
+    /**
+     * Returns the source vertex ID.
+     *
+     * @return the source vertex ID
+     */
     public long source() {
         return source;
     }
 
+    /**
+     * Returns the destination vertex ID.
+     *
+     * @return the destination vertex ID
+     */
     public long destination() {
         return destination;
     }
 
+    /**
+     * Returns the property values, including null values.
+     *
+     * @return the unmodifiable property values by name
+     */
     public Map<String, Object> properties() {
         return properties;
     }

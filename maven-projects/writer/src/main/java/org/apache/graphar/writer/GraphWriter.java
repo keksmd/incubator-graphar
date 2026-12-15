@@ -29,6 +29,7 @@ import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -112,14 +113,231 @@ public final class GraphWriter {
             PhysicalWriter physicalWriter,
             WriteMode writeMode) {
         this.graphInfo = Objects.requireNonNull(graphInfo, "Graph info cannot be null.");
-        if (!graphInfo.isValidated()) {
-            throw new IllegalArgumentException("Graph info must be valid before writing data.");
-        }
         this.datasetRoot = directory(datasetRoot);
         this.storage = Objects.requireNonNull(storage, "Storage cannot be null.");
         this.physicalWriter =
                 Objects.requireNonNull(physicalWriter, "Physical writer cannot be null.");
         this.writeMode = Objects.requireNonNull(writeMode, "Write mode cannot be null.");
+        if (writeMode == WriteMode.APPEND) {
+            throw new IllegalArgumentException(
+                    "A GraphAr chunk cannot be appended to; use CREATE_NEW or OVERWRITE.");
+        }
+    }
+
+    /**
+     * Returns the metadata that defines this graph.
+     *
+     * @return the graph metadata
+     */
+    public GraphInfo graphInfo() {
+        return graphInfo;
+    }
+
+    /**
+     * Writes one declared edge type in one ordered adjacency layout.
+     *
+     * @param srcType the source vertex type
+     * @param edgeType the edge type
+     * @param dstType the destination vertex type
+     * @param layout {@link AdjListType#ordered_by_source} or {@link AdjListType#ordered_by_dest}
+     * @param alignedVertexCount the number of source vertices for {@code ordered_by_source}, or of
+     *     destination vertices for {@code ordered_by_dest}
+     * @param edges the edges, in any order; consumed once
+     * @param options the memory bound and spill location
+     * @return the number of edges and the resources used
+     * @throws IOException if a chunk, control file or spill file cannot be written
+     * @throws IllegalArgumentException if the edge type or layout is not declared, is unordered or
+     *     is not stored as Parquet, or if an edge has a negative ID, an aligned endpoint at or
+     *     beyond {@code alignedVertexCount}, or property values that do not match the declared
+     *     names, types, cardinality and nullability
+     * @see #writeEdges(EdgeInfo, AdjListType, long, Iterator, EdgeWriteOptions)
+     */
+    public EdgeWriteStats writeEdges(
+            String srcType,
+            String edgeType,
+            String dstType,
+            AdjListType layout,
+            long alignedVertexCount,
+            Iterator<EdgeRecord> edges,
+            EdgeWriteOptions options)
+            throws IOException {
+        return writeEdges(
+                graphInfo.getEdgeInfo(srcType, edgeType, dstType),
+                layout,
+                alignedVertexCount,
+                edges,
+                options);
+    }
+
+    /**
+     * Writes one edge type in one ordered adjacency layout.
+     *
+     * <p>Edges need not be sorted. They are spilled to a temporary directory, cut into sorted runs
+     * of at most {@link EdgeWriteOptions#maxRecordsInMemory()} edges and merged, so heap use is
+     * independent of the edge count. Rows are ordered by (source, destination) for {@code
+     * ordered_by_source} and (destination, source) for {@code ordered_by_dest}; parallel edges keep
+     * their input order. The temporary directory is deleted whether or not the write succeeds.
+     *
+     * <p>Every edge is checked before the first chunk is written. Per partition the adjacency,
+     * property group and offset chunks come first and the edge count file last; the vertex count
+     * file is written after every partition and marks the layout as complete. The adjacency chunk
+     * and each property group chunk of an edge chunk hold the same rows in the same order.
+     *
+     * @param edgeInfo the edge metadata
+     * @param layout {@link AdjListType#ordered_by_source} or {@link AdjListType#ordered_by_dest}
+     * @param alignedVertexCount the number of source vertices for {@code ordered_by_source}, or of
+     *     destination vertices for {@code ordered_by_dest}
+     * @param edges the edges, in any order; consumed once
+     * @param options the memory bound and spill location
+     * @return the number of edges and the resources used
+     * @throws IOException if a chunk, control file or spill file cannot be written, or the layout
+     *     was already published and this writer does not overwrite
+     * @throws IllegalArgumentException if the layout is not declared, is unordered or is not stored
+     *     as Parquet, or if an edge has a negative ID, an aligned endpoint at or beyond {@code
+     *     alignedVertexCount}, or property values that do not match the declared names, types,
+     *     cardinality and nullability
+     */
+    public EdgeWriteStats writeEdges(
+            EdgeInfo edgeInfo,
+            AdjListType layout,
+            long alignedVertexCount,
+            Iterator<EdgeRecord> edges,
+            EdgeWriteOptions options)
+            throws IOException {
+        Objects.requireNonNull(edgeInfo, "Edge info cannot be null.");
+        Objects.requireNonNull(layout, "Adjacency layout cannot be null.");
+        Objects.requireNonNull(edges, "Edges cannot be null.");
+        Objects.requireNonNull(options, "Edge write options cannot be null.");
+        if (!edgeInfo.isValidated()) {
+            throw new IllegalArgumentException("Edge info must be valid before writing data.");
+        }
+        if (!layout.isOrdered()) {
+            throw new IllegalArgumentException(
+                    "Only ordered adjacency layouts can be written, not " + layout + ".");
+        }
+        if (!edgeInfo.hasAdjListType(layout)) {
+            throw new IllegalArgumentException(
+                    "Edge info does not declare adjacency layout: " + layout);
+        }
+        if (alignedVertexCount < 0) {
+            throw new IllegalArgumentException("Aligned vertex count must be non-negative.");
+        }
+        requireParquet(edgeInfo.getAdjacentList(layout).getFileType(), "adjacency list");
+        List<PropertyGroup> groups = new ArrayList<>();
+        List<Property> properties = new ArrayList<>();
+        for (int index = 0; index < edgeInfo.getPropertyGroupNum(); index++) {
+            PropertyGroup group = edgeInfo.getPropertyGroupByIndex(index);
+            requireParquet(group.getFileType(), "edge property group");
+            EdgeSchemas.propertyGroup(group);
+            groups.add(group);
+            group.forEach(properties::add);
+        }
+        ControlFiles files = new ControlFiles(storage, datasetRoot, writeMode);
+        URI vertexCountUri = edgeInfo.getVerticesNumFileUri(layout);
+        if (writeMode == WriteMode.CREATE_NEW && files.exists(vertexCountUri)) {
+            throw new FileAlreadyExistsException(files.resolve(vertexCountUri).toString());
+        }
+        EdgeRecordCodec codec = new EdgeRecordCodec(properties);
+        long vertexChunkSize =
+                layout.getAlignedBy().equals("src")
+                        ? edgeInfo.getSrcChunkSize()
+                        : edgeInfo.getDstChunkSize();
+        long partitionCount = ChunkMath.chunkCount(alignedVertexCount, vertexChunkSize);
+        Path workDirectory = createWorkDirectory(options);
+        Throwable failure = null;
+        try {
+            EdgeChunkWriter chunks =
+                    new EdgeChunkWriter(
+                            edgeInfo, layout, files, physicalWriter, writeMode, codec, groups);
+            long edgeCount;
+            long runCount;
+            int peakRecords;
+            try (EdgeRunSorter sorter =
+                    new EdgeRunSorter(
+                            codec,
+                            layout,
+                            vertexChunkSize,
+                            options.maxRecordsInMemory(),
+                            workDirectory)) {
+                while (edges.hasNext()) {
+                    EdgeRecord record = edges.next();
+                    validate(record, layout, alignedVertexCount, codec);
+                    sorter.add(record);
+                }
+                sorter.endInput();
+                edgeCount = 0;
+                for (long partition = 0; partition < partitionCount; partition++) {
+                    try (EdgePartitionWriter writer =
+                            new EdgePartitionWriter(
+                                    edgeInfo,
+                                    layout,
+                                    partition,
+                                    Math.multiplyExact(partition, vertexChunkSize),
+                                    Math.min(
+                                            alignedVertexCount,
+                                            Math.multiplyExact(partition + 1, vertexChunkSize)),
+                                    workDirectory,
+                                    codec,
+                                    chunks,
+                                    files)) {
+                        sorter.drain(partition, writer::accept);
+                        edgeCount = Math.addExact(edgeCount, writer.finish());
+                    }
+                }
+                runCount = sorter.runCount();
+                peakRecords = sorter.peakRecords();
+            }
+            files.writeLong(vertexCountUri, alignedVertexCount);
+            return new EdgeWriteStats(edgeCount, partitionCount, runCount, peakRecords);
+        } catch (IOException | RuntimeException | Error exception) {
+            failure = exception;
+            throw exception;
+        } finally {
+            try {
+                SpillFiles.deleteTree(workDirectory);
+            } catch (IOException exception) {
+                if (failure == null) {
+                    throw exception;
+                }
+                failure.addSuppressed(exception);
+            }
+        }
+    }
+
+    private static Path createWorkDirectory(EdgeWriteOptions options) throws IOException {
+        Path parent = options.workDirectory().orElse(null);
+        return parent == null
+                ? Files.createTempDirectory("graphar-edge-write-")
+                : Files.createTempDirectory(parent, "graphar-edge-write-");
+    }
+
+    private static void validate(
+            EdgeRecord record, AdjListType layout, long alignedVertexCount, EdgeRecordCodec codec) {
+        if (record == null) {
+            throw new IllegalArgumentException("Edge record cannot be null.");
+        }
+        if (record.source() < 0 || record.destination() < 0) {
+            throw new IllegalArgumentException(
+                    "Edge vertex IDs must be non-negative: "
+                            + record.source()
+                            + " -> "
+                            + record.destination()
+                            + ".");
+        }
+        long aligned = layout.getAlignedBy().equals("src") ? record.source() : record.destination();
+        if (aligned >= alignedVertexCount) {
+            throw new IllegalArgumentException(
+                    "Edge "
+                            + record.source()
+                            + " -> "
+                            + record.destination()
+                            + " is aligned to vertex "
+                            + aligned
+                            + ", outside the declared vertex count "
+                            + alignedVertexCount
+                            + ".");
+        }
+        codec.validate(record);
     }
 
     /** Returns the normalized root under which relative GraphAr metadata URIs are written. */
@@ -134,6 +352,7 @@ public final class GraphWriter {
     public long writeVertexPropertyGroup(
             VertexInfo vertexInfo, PropertyGroup propertyGroup, BatchCursor source)
             throws IOException {
+        requireValidGraph();
         Objects.requireNonNull(vertexInfo, "Vertex info cannot be null.");
         Objects.requireNonNull(propertyGroup, "Property group cannot be null.");
         Objects.requireNonNull(source, "Vertex source cannot be null.");
@@ -199,6 +418,7 @@ public final class GraphWriter {
     public long writeVertexPartition(
             VertexInfo vertexInfo, PropertyGroup propertyGroup, long partition, BatchCursor source)
             throws IOException {
+        requireValidGraph();
         Objects.requireNonNull(vertexInfo, "Vertex info cannot be null.");
         Objects.requireNonNull(propertyGroup, "Property group cannot be null.");
         Objects.requireNonNull(source, "Vertex source cannot be null.");
@@ -247,6 +467,7 @@ public final class GraphWriter {
      * yet, so callers write every partition first.
      */
     public void writeVertexCount(VertexInfo vertexInfo, long vertexCount) throws IOException {
+        requireValidGraph();
         Objects.requireNonNull(vertexInfo, "Vertex info cannot be null.");
         if (vertexCount < 0) {
             throw new IllegalArgumentException("Vertex count must be non-negative.");
@@ -265,6 +486,7 @@ public final class GraphWriter {
      */
     public void writeEdgeVertexCount(EdgeInfo edgeInfo, AdjListType layout, long alignedVertexCount)
             throws IOException {
+        requireValidGraph();
         Objects.requireNonNull(edgeInfo, "Edge info cannot be null.");
         Objects.requireNonNull(layout, "Adjacency layout cannot be null.");
         if (!edgeInfo.hasAdjListType(layout)) {
@@ -285,6 +507,7 @@ public final class GraphWriter {
     public long writeOrderedSourceTopology(
             EdgeInfo edgeInfo, long sourceVertexCount, List<TopologyEdge> edges)
             throws IOException {
+        requireValidGraph();
         Objects.requireNonNull(edgeInfo, "Edge info cannot be null.");
         Objects.requireNonNull(edges, "Topology edges cannot be null.");
         if (!edgeInfo.hasAdjListType(AdjListType.ordered_by_source)) {
@@ -383,6 +606,7 @@ public final class GraphWriter {
             Iterable<EdgeRecord> records,
             EdgeWriteOptions options)
             throws IOException {
+        requireValidGraph();
         Objects.requireNonNull(edgeInfo, "Edge info cannot be null.");
         Objects.requireNonNull(layout, "Adjacency layout cannot be null.");
         Objects.requireNonNull(records, "Edge records cannot be null.");
@@ -401,7 +625,7 @@ public final class GraphWriter {
                         : edgeInfo.getDstChunkSize();
         long partitionCount = ChunkMath.chunkCount(alignedVertexCount, vertexChunkSize);
         List<PropertyGroup> propertyGroups = edgePropertyGroups(edgeInfo);
-        EdgeRecordCodec codec = new EdgeRecordCodec(edgeProperties(edgeInfo));
+        LayoutEdgeCodec codec = new LayoutEdgeCodec(edgeProperties(edgeInfo));
         Path workDirectory = Files.createTempDirectory("graphar-edge-write-");
         long spillRuns = 0;
         int peakRecordsBuffered = 0;
@@ -466,6 +690,7 @@ public final class GraphWriter {
             Iterable<EdgeRecord> records,
             EdgeWriteOptions options)
             throws IOException {
+        requireValidGraph();
         Objects.requireNonNull(edgeInfo, "Edge info cannot be null.");
         Objects.requireNonNull(layout, "Adjacency layout cannot be null.");
         Objects.requireNonNull(records, "Edge records cannot be null.");
@@ -492,7 +717,7 @@ public final class GraphWriter {
                     "Edge partition is outside this adjacency layout: " + partition);
         }
         List<PropertyGroup> propertyGroups = edgePropertyGroups(edgeInfo);
-        EdgeRecordCodec codec = new EdgeRecordCodec(edgeProperties(edgeInfo));
+        LayoutEdgeCodec codec = new LayoutEdgeCodec(edgeProperties(edgeInfo));
         Path workDirectory = Files.createTempDirectory("graphar-edge-partition-");
         try {
             spillInput(
@@ -528,7 +753,7 @@ public final class GraphWriter {
             long vertexChunkSize,
             long partition,
             List<PropertyGroup> propertyGroups,
-            EdgeRecordCodec codec,
+            LayoutEdgeCodec codec,
             Path workDirectory,
             int maxRecordsInMemory,
             long runSequence)
@@ -574,6 +799,7 @@ public final class GraphWriter {
      * graph-root publication marker. Graph metadata remains an explicit caller-owned input.
      */
     public void writeMetadata(URI graphYamlUri) throws IOException {
+        requireValidGraph();
         URI graphUri = absolute(graphYamlUri);
         for (VertexInfo vertexInfo : graphInfo.getVertexInfos()) {
             writeUtf8(graphUri.resolve(graphInfo.getStoreUri(vertexInfo)), vertexInfo.dump());
@@ -586,7 +812,7 @@ public final class GraphWriter {
 
     private static void spillInput(
             Iterable<EdgeRecord> records,
-            EdgeRecordCodec codec,
+            LayoutEdgeCodec codec,
             AdjListType layout,
             long alignedVertexCount,
             long vertexChunkSize,
@@ -612,7 +838,7 @@ public final class GraphWriter {
 
     private static RunSet sortedRuns(
             Path input,
-            EdgeRecordCodec codec,
+            LayoutEdgeCodec codec,
             AdjListType layout,
             int maxRecords,
             Path workDirectory,
@@ -659,7 +885,7 @@ public final class GraphWriter {
     }
 
     private static void mergeRuns(
-            List<Path> runs, EdgeRecordCodec codec, AdjListType layout, EdgeConsumer consumer)
+            List<Path> runs, LayoutEdgeCodec codec, AdjListType layout, EdgeConsumer consumer)
             throws IOException {
         if (runs.size() > MAX_MERGE_INPUTS) {
             throw new IllegalArgumentException("Merge fan-in exceeds the bounded writer limit.");
@@ -708,7 +934,7 @@ public final class GraphWriter {
 
     private static MergeSet compactRuns(
             List<Path> initial,
-            EdgeRecordCodec codec,
+            LayoutEdgeCodec codec,
             AdjListType layout,
             Path workDirectory,
             long partition,
@@ -748,7 +974,7 @@ public final class GraphWriter {
             long edgeChunk,
             Path chunk,
             long count,
-            EdgeRecordCodec codec,
+            LayoutEdgeCodec codec,
             List<PropertyGroup> propertyGroups)
             throws IOException {
         physicalWriter.write(
@@ -870,6 +1096,12 @@ public final class GraphWriter {
         requireParquet(propertyGroup.getFileType(), "vertex property group");
     }
 
+    private void requireValidGraph() {
+        if (!graphInfo.isValidated()) {
+            throw new IllegalArgumentException("Graph info must be valid before writing data.");
+        }
+    }
+
     private static void requireParquet(FileType fileType, String kind) {
         if (fileType != FileType.PARQUET) {
             throw new IllegalArgumentException("Graph writer supports Parquet " + kind + " only.");
@@ -939,7 +1171,7 @@ public final class GraphWriter {
     }
 
     private static void validateRecord(
-            EdgeRecordCodec codec, AdjListType layout, long alignedVertexCount, EdgeRecord record) {
+            LayoutEdgeCodec codec, AdjListType layout, long alignedVertexCount, EdgeRecord record) {
         if (record == null || record.source() < 0 || record.destination() < 0) {
             throw new IllegalArgumentException("Topology IDs must be non-negative.");
         }
@@ -1095,7 +1327,7 @@ public final class GraphWriter {
         private final long partition;
         private final long partitionEnd;
         private final List<PropertyGroup> propertyGroups;
-        private final EdgeRecordCodec codec;
+        private final LayoutEdgeCodec codec;
         private final Path workDirectory;
         private final Path offsetPath;
         private DataOutputStream offsetOutput;
@@ -1114,7 +1346,7 @@ public final class GraphWriter {
                 long partitionStart,
                 long partitionEnd,
                 List<PropertyGroup> propertyGroups,
-                EdgeRecordCodec codec,
+                LayoutEdgeCodec codec,
                 Path workDirectory)
                 throws IOException {
             this.edgeInfo = edgeInfo;
@@ -1211,11 +1443,11 @@ public final class GraphWriter {
         }
     }
 
-    private static final class EdgeRecordCodec {
+    private static final class LayoutEdgeCodec {
         private final List<Property> properties;
         private final Set<String> propertyNames;
 
-        private EdgeRecordCodec(List<Property> properties) {
+        private LayoutEdgeCodec(List<Property> properties) {
             this.properties = properties;
             Set<String> names = new HashSet<>();
             for (Property property : properties) {
@@ -1324,11 +1556,11 @@ public final class GraphWriter {
         private static final int MAX_OPEN_PARTITIONS = 32;
 
         private final Path workDirectory;
-        private final EdgeRecordCodec codec;
+        private final LayoutEdgeCodec codec;
         private final LinkedHashMap<Long, DataOutputStream> outputs =
                 new LinkedHashMap<>(16, 0.75F, true);
 
-        private PartitionSpillWriter(Path workDirectory, EdgeRecordCodec codec) {
+        private PartitionSpillWriter(Path workDirectory, LayoutEdgeCodec codec) {
             this.workDirectory = workDirectory;
             this.codec = codec;
         }
@@ -1374,9 +1606,9 @@ public final class GraphWriter {
 
     private static final class EdgeRecordInput implements AutoCloseable {
         private final DataInputStream input;
-        private final EdgeRecordCodec codec;
+        private final LayoutEdgeCodec codec;
 
-        private EdgeRecordInput(Path path, EdgeRecordCodec codec) throws IOException {
+        private EdgeRecordInput(Path path, LayoutEdgeCodec codec) throws IOException {
             this.input = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)));
             this.codec = codec;
         }
@@ -1406,7 +1638,7 @@ public final class GraphWriter {
         private RecordBatch batch;
 
         private EdgeFileBatchCursor(
-                Path path, long count, EdgeRecordCodec codec, Schema schema, EdgeRowMapper mapper)
+                Path path, long count, LayoutEdgeCodec codec, Schema schema, EdgeRowMapper mapper)
                 throws IOException {
             this.input = new EdgeRecordInput(path, codec);
             this.count = count;

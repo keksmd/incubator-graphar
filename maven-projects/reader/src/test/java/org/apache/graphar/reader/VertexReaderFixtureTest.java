@@ -19,30 +19,38 @@
 
 package org.apache.graphar.reader;
 
+import static org.apache.graphar.reader.GraphReaderFixtureTest.FIXTURE;
+import static org.apache.graphar.reader.GraphReaderFixtureTest.assertFullyApplied;
+import static org.apache.graphar.reader.GraphReaderFixtureTest.assertRequest;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 import org.apache.graphar.info.loader.impl.LocalFileSystemStringGraphInfoLoader;
-import org.apache.graphar.io.ColumnRef;
-import org.apache.graphar.io.PhysicalReader;
-import org.apache.graphar.io.ReadRequest;
-import org.apache.graphar.io.ReadResult;
 import org.apache.graphar.io.RowRange;
 import org.apache.graphar.io.parquet.ParquetPhysicalReader;
 import org.apache.graphar.storage.local.LocalStorage;
 import org.junit.Test;
 
+/**
+ * Reads vertex properties of the canonical {@code testing/ldbc_sample/parquet} dataset, written by
+ * the C++ and Spark implementations: 903 persons in 10 chunks of 100.
+ */
 public class VertexReaderFixtureTest {
+    private static final String ID_GROUP = "vertex/person/id/chunk";
+    private static final String NAME_GROUP = "vertex/person/firstName_lastName_gender/chunk";
+
+    private final CapturingPhysicalReader physicalReader =
+            new CapturingPhysicalReader(new ParquetPhysicalReader(new LocalStorage()));
+
     @Test
-    public void readsDeclaredPropertiesOfOneVertexFromItsChunkOnly() throws Exception {
-        CapturingPhysicalReader physicalReader = new CapturingPhysicalReader(parquetReader());
-        VertexReader vertices = openGraph(physicalReader).vertex("person");
+    public void readsOneVertexFromItsChunkOnly() throws Exception {
+        VertexReader vertices = persons();
 
         assertEquals(903L, vertices.vertexCount());
         assertEquals(
@@ -55,184 +63,190 @@ public class VertexReaderFixtureTest {
                         "Ferrer",
                         "gender",
                         "male"),
-                vertices.properties(297));
+                vertices.properties(297, List.of("id", "firstName", "lastName", "gender")));
 
         assertEquals(2, physicalReader.requests.size());
         assertRequest(
                 physicalReader.requests.get(0),
-                "vertex/person/id/chunk2",
-                List.of("_graphArVertexIndex", "id"),
+                FIXTURE,
+                ID_GROUP + 2,
+                List.of(VertexCursor.INDEX_COLUMN, "id"),
                 new RowRange(97, 98));
         assertRequest(
                 physicalReader.requests.get(1),
-                "vertex/person/firstName_lastName_gender/chunk2",
-                List.of("_graphArVertexIndex", "firstName", "lastName", "gender"),
+                FIXTURE,
+                NAME_GROUP + 2,
+                List.of("firstName", "lastName", "gender"),
                 new RowRange(97, 98));
     }
 
     @Test
     public void readsOnlyTheProjectedPropertyGroup() throws Exception {
-        CapturingPhysicalReader physicalReader = new CapturingPhysicalReader(parquetReader());
-        VertexReader vertices = openGraph(physicalReader).vertex("person");
+        VertexReader vertices = persons();
 
         assertEquals(Map.of("id", 933L), vertices.properties(0, List.of("id")));
+        assertEquals(1, physicalReader.requests.size());
+        assertRequest(
+                physicalReader.requests.get(0),
+                FIXTURE,
+                ID_GROUP + 0,
+                List.of(VertexCursor.INDEX_COLUMN, "id"),
+                new RowRange(0, 1));
+
+        physicalReader.requests.clear();
+        assertEquals(
+                Map.of("firstName", "Benhalima", "gender", "male"),
+                vertices.properties(297, List.of("gender", "firstName")));
+        assertEquals(1, physicalReader.requests.size());
+        assertRequest(
+                physicalReader.requests.get(0),
+                FIXTURE,
+                NAME_GROUP + 2,
+                List.of(VertexCursor.INDEX_COLUMN, "firstName", "gender"),
+                new RowRange(97, 98));
+    }
+
+    @Test
+    public void readsTheLastVertexOfThePartialChunk() throws Exception {
+        assertEquals(Map.of("id", 32985348834100L), persons().properties(902, List.of("id")));
 
         assertEquals(1, physicalReader.requests.size());
         assertRequest(
                 physicalReader.requests.get(0),
-                "vertex/person/id/chunk0",
-                List.of("_graphArVertexIndex", "id"),
-                new RowRange(0, 1));
-    }
-
-    @Test
-    public void batchesConsecutiveVerticesIntoOneRangePerChunk() throws Exception {
-        CapturingPhysicalReader physicalReader = new CapturingPhysicalReader(parquetReader());
-        VertexReader vertices = openGraph(physicalReader).vertex("person");
-
-        Map<Long, Map<String, Object>> read =
-                vertices.properties(List.of(902L, 1L, 0L, 297L), List.of("id"));
-
-        assertEquals(List.of(0L, 1L, 297L, 902L), new ArrayList<>(read.keySet()));
-        assertEquals(933L, read.get(0L).get("id"));
-        assertEquals(6597069767117L, read.get(1L).get("id"));
-        assertEquals(13194139533574L, read.get(297L).get("id"));
-        assertEquals(32985348834100L, read.get(902L).get("id"));
-
-        assertEquals(3, physicalReader.requests.size());
-        assertRequest(
-                physicalReader.requests.get(0),
-                "vertex/person/id/chunk0",
-                List.of("_graphArVertexIndex", "id"),
-                new RowRange(0, 2));
-        assertRequest(
-                physicalReader.requests.get(1),
-                "vertex/person/id/chunk2",
-                List.of("_graphArVertexIndex", "id"),
-                new RowRange(97, 98));
-        assertRequest(
-                physicalReader.requests.get(2),
-                "vertex/person/id/chunk9",
-                List.of("_graphArVertexIndex", "id"),
+                FIXTURE,
+                ID_GROUP + 9,
+                List.of(VertexCursor.INDEX_COLUMN, "id"),
                 new RowRange(2, 3));
     }
 
     @Test
     public void scansEveryVertexInIndexOrder() throws Exception {
-        VertexReader vertices =
-                openGraph(new CapturingPhysicalReader(parquetReader())).vertex("person");
+        VertexReader vertices = persons();
 
         long scanned = 0;
-        long previous = -1;
-        try (VertexPropertyCursor cursor = vertices.scan(List.of("id"))) {
+        try (VertexCursor cursor = vertices.scan(List.of("id"))) {
             while (cursor.next()) {
                 GraphVertex vertex = cursor.vertex();
-                assertEquals(previous + 1, vertex.id());
-                previous = vertex.id();
+                assertEquals(scanned++, vertex.id());
                 assertTrue(vertex.property("id") instanceof Long);
-                scanned++;
+                if (vertex.id() == 0) {
+                    assertEquals(Map.of("id", 933L), vertex.properties());
+                }
+                if (vertex.id() == 1) {
+                    assertEquals(6597069767117L, vertex.property("id"));
+                }
             }
             assertEquals(10, cursor.reports().size());
+            assertFullyApplied(cursor.reports());
         }
 
         assertEquals(903L, scanned);
-        assertEquals(902L, previous);
+        assertEquals(10, physicalReader.requests.size());
+        assertRequest(
+                physicalReader.requests.get(9),
+                FIXTURE,
+                ID_GROUP + 9,
+                List.of(VertexCursor.INDEX_COLUMN, "id"),
+                new RowRange(0, 3));
     }
 
     @Test
-    public void limitsScanBeforeOpeningUnneededVertexChunks() throws Exception {
-        CapturingPhysicalReader physicalReader = new CapturingPhysicalReader(parquetReader());
-        VertexReader vertices = openGraph(physicalReader).vertex("person");
-
+    public void requestsOneExactRowRangePerTouchedChunk() throws Exception {
         List<Long> ids = new ArrayList<>();
-        try (VertexPropertyCursor cursor = vertices.scan(List.of("id"), 2)) {
+        try (VertexCursor cursor = persons().scan(95, 105, List.of("id", "gender"))) {
             while (cursor.next()) {
                 ids.add(cursor.vertex().id());
             }
+            assertEquals(4, cursor.reports().size());
+            assertFullyApplied(cursor.reports());
         }
 
-        assertEquals(List.of(0L, 1L), ids);
-        assertEquals(1, physicalReader.requests.size());
+        assertEquals(10, ids.size());
+        assertEquals(95L, (long) ids.get(0));
+        assertEquals(104L, (long) ids.get(9));
+        assertEquals(4, physicalReader.requests.size());
         assertRequest(
                 physicalReader.requests.get(0),
-                "vertex/person/id/chunk0",
-                List.of("_graphArVertexIndex", "id"),
-                new RowRange(0, 2));
+                FIXTURE,
+                ID_GROUP + 0,
+                List.of(VertexCursor.INDEX_COLUMN, "id"),
+                new RowRange(95, 100));
+        assertRequest(
+                physicalReader.requests.get(1),
+                FIXTURE,
+                NAME_GROUP + 0,
+                List.of("gender"),
+                new RowRange(95, 100));
+        assertRequest(
+                physicalReader.requests.get(2),
+                FIXTURE,
+                ID_GROUP + 1,
+                List.of(VertexCursor.INDEX_COLUMN, "id"),
+                new RowRange(0, 5));
+        assertRequest(
+                physicalReader.requests.get(3),
+                FIXTURE,
+                NAME_GROUP + 1,
+                List.of("gender"),
+                new RowRange(0, 5));
     }
 
     @Test
-    public void rejectsVerticesOutsideTheDeclaredCount() throws Exception {
-        VertexReader vertices =
-                openGraph(new CapturingPhysicalReader(parquetReader())).vertex("person");
-
-        try {
-            vertices.properties(903);
-        } catch (IllegalArgumentException expected) {
-            assertTrue(expected.getMessage().contains("outside this vertex type"));
-            return;
+    public void emptyRangeOpensNoChunk() throws Exception {
+        try (VertexCursor cursor = persons().scan(100, 100, List.of("id"))) {
+            assertTrue(!cursor.next());
         }
-        throw new AssertionError("Expected the declared vertex count to be enforced.");
+        assertTrue(physicalReader.requests.isEmpty());
     }
 
     @Test
-    public void rejectsUndeclaredProperties() throws Exception {
-        VertexReader vertices =
-                openGraph(new CapturingPhysicalReader(parquetReader())).vertex("person");
+    public void readsNoChunkWithoutSelectedProperties() throws Exception {
+        VertexReader vertices = persons();
 
-        try {
-            vertices.properties(0, List.of("missing"));
-        } catch (IllegalArgumentException expected) {
-            assertTrue(expected.getMessage().contains("does not declare properties"));
-            return;
+        long scanned = 0;
+        try (VertexCursor cursor = vertices.scan(List.of())) {
+            while (cursor.next()) {
+                assertEquals(new GraphVertex(scanned++, Map.of()), cursor.vertex());
+            }
+            assertTrue(cursor.reports().isEmpty());
         }
-        throw new AssertionError("Expected undeclared vertex properties to be rejected.");
+        assertEquals(903L, scanned);
+        assertEquals(Map.of(), vertices.properties(297, List.of()));
+        assertTrue(physicalReader.requests.isEmpty());
     }
 
-    private static GraphReader openGraph(PhysicalReader physicalReader) throws IOException {
+    @Test
+    public void rejectsInvalidIdsRangesAndPropertiesBeforeReading() throws Exception {
+        VertexReader vertices = persons();
+
+        assertThrows(IllegalArgumentException.class, () -> vertices.properties(-1, List.of("id")));
+        assertThrows(IllegalArgumentException.class, () -> vertices.properties(903, List.of("id")));
+        assertThrows(IllegalArgumentException.class, () -> vertices.scan(-1, 2, List.of("id")));
+        assertThrows(IllegalArgumentException.class, () -> vertices.scan(5, 4, List.of("id")));
+        assertThrows(IllegalArgumentException.class, () -> vertices.scan(0, 904, List.of("id")));
+        assertThrows(IllegalArgumentException.class, () -> vertices.scan(List.of("missing")));
+        assertThrows(IllegalArgumentException.class, () -> vertices.scan(List.of("id", "id")));
+        assertTrue(physicalReader.requests.isEmpty());
+    }
+
+    @Test
+    public void vertexValueSemantics() {
+        GraphVertex vertex = new GraphVertex(3, Map.of("id", 1L));
+
+        assertEquals(vertex, new GraphVertex(3, Map.of("id", 1L)));
+        assertEquals(vertex.hashCode(), new GraphVertex(3, Map.of("id", 1L)).hashCode());
+        assertNotEquals(vertex, new GraphVertex(4, Map.of("id", 1L)));
+        assertNotEquals(vertex, new GraphVertex(3, Map.of()));
+        assertEquals("GraphVertex{id=3, properties={id=1}}", vertex.toString());
+        assertThrows(UnsupportedOperationException.class, () -> vertex.properties().put("x", 2L));
+    }
+
+    private VertexReader persons() throws IOException {
         return GraphReader.open(
-                fixturePath().resolve("ldbc_sample.graph.yml").toUri(),
-                new LocalFileSystemStringGraphInfoLoader(),
-                new LocalStorage(),
-                physicalReader);
-    }
-
-    private static void assertRequest(
-            ReadRequest request,
-            String expectedUri,
-            List<String> expectedColumns,
-            RowRange expectedRange) {
-        assertEquals(fixturePath().toUri().resolve(expectedUri), request.uri());
-        assertEquals(
-                expectedColumns.stream().map(ColumnRef::of).collect(Collectors.toList()),
-                request.projection().columns());
-        assertEquals(expectedRange, request.rowRange().orElseThrow());
-    }
-
-    private static Path fixturePath() {
-        return Path.of("..", "..", "testing", "ldbc_sample", "parquet");
-    }
-
-    private static PhysicalReader parquetReader() {
-        return new ParquetPhysicalReader(new LocalStorage());
-    }
-
-    private static final class CapturingPhysicalReader implements PhysicalReader {
-        private final PhysicalReader delegate;
-        private final List<ReadRequest> requests = new ArrayList<>();
-
-        private CapturingPhysicalReader(PhysicalReader delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public java.util.Set<org.apache.graphar.io.ReadCapability> capabilities() {
-            return delegate.capabilities();
-        }
-
-        @Override
-        public ReadResult read(ReadRequest request) throws IOException {
-            requests.add(request);
-            return delegate.read(request);
-        }
+                        FIXTURE.resolve("ldbc_sample.graph.yml").toUri(),
+                        new LocalFileSystemStringGraphInfoLoader(),
+                        new LocalStorage(),
+                        physicalReader)
+                .vertex("person");
     }
 }

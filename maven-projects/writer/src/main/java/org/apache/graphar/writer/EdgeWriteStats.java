@@ -19,7 +19,7 @@
 
 package org.apache.graphar.writer;
 
-/** Measured resource bounds and output cardinality from one streamed edge-layout write. */
+/** Output cardinality and measured resource bounds of one {@link GraphWriter#writeEdges} call. */
 public final class EdgeWriteStats {
     private final long edgeCount;
     private final long partitionCount;
@@ -34,22 +34,38 @@ public final class EdgeWriteStats {
         this.peakRecordsBuffered = peakRecordsBuffered;
     }
 
-    /** Returns the number of edge rows published. */
+    /**
+     * Returns the number of edge rows written.
+     *
+     * @return the edge count over every partition
+     */
     public long edgeCount() {
         return edgeCount;
     }
 
-    /** Returns the number of GraphAr vertex-aligned partitions written. */
+    /**
+     * Returns the number of vertex-aligned partitions written, including empty ones.
+     *
+     * @return the partition count
+     */
     public long partitionCount() {
         return partitionCount;
     }
 
-    /** Returns the number of bounded sorted runs created before merge. */
+    /**
+     * Returns the number of sorted runs created, including runs produced while compacting.
+     *
+     * @return the sorted run count
+     */
     public long spillRunCount() {
         return spillRunCount;
     }
 
-    /** Returns the largest in-heap sort run observed during the write. */
+    /**
+     * Returns the largest number of edge records held in memory by one sorted run.
+     *
+     * @return the peak run size in records
+     */
     public int peakRecordsBuffered() {
         return peakRecordsBuffered;
     }
