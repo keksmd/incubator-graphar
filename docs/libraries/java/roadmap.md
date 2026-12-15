@@ -23,7 +23,7 @@ is issue-first and uses its issue/PR templates, labels, review, and CI rules.
 | 2 | storage API and local implementation | core has no physical-format dependency |
 | 3 | IO request/capability API and Parquet backend | projection/range tests report used capabilities |
 | 4 | ordered-source reader | graph.yml -> offsets -> Parquet -> `neighbors` and `scanEdges` |
-| 5 | writer and validator vertical | Java write <-> C++/Spark read gates |
+| 5 | writer and validator vertical | Java write and C++/Spark read gates, in both directions |
 | 6 | remaining layouts and adapters | expanded matrix and benchmarks |
 
 ## First code slice
