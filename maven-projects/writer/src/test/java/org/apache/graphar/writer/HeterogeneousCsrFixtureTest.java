@@ -148,7 +148,7 @@ public class HeterogeneousCsrFixtureTest {
 
         assertEquals(
                 List.of("device", "ip", "phone", "user"),
-                new TreeSet<>(typesByHop).stream().toList());
+                new ArrayList<>(new TreeSet<>(typesByHop)));
         assertEquals(List.of(0L, 1L, 6L, 7L, 10L, 13L), new ArrayList<>(visited));
     }
 
