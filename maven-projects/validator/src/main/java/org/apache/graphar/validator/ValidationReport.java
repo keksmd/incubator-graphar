@@ -21,9 +21,12 @@ package org.apache.graphar.validator;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
-/** Immutable outcome of one format-neutral GraphAr dataset validation run. */
+/** Immutable outcome of validating one GraphAr dataset. */
 public final class ValidationReport {
     private final List<ValidationIssue> issues;
     private final long filesChecked;
@@ -35,36 +38,67 @@ public final class ValidationReport {
         this.rowsChecked = rowsChecked;
     }
 
+    /**
+     * Tells whether the dataset satisfied every check.
+     *
+     * @return {@code true} when the report holds no issue
+     */
     public boolean isValid() {
-        return issues.stream()
-                .noneMatch(issue -> issue.severity() == ValidationIssue.Severity.ERROR);
+        return issues.isEmpty();
     }
 
+    /**
+     * Returns every finding in discovery order.
+     *
+     * @return the immutable list of issues
+     */
     public List<ValidationIssue> issues() {
         return issues;
     }
 
+    /**
+     * Returns the findings of one kind.
+     *
+     * @param kind the violated rule
+     * @return the issues of that kind in discovery order
+     */
+    public List<ValidationIssue> issues(ValidationIssue.Kind kind) {
+        return issues.stream().filter(issue -> issue.kind() == kind).collect(Collectors.toList());
+    }
+
+    /**
+     * Returns how many files were read completely.
+     *
+     * @return the number of control and data files that were read without failure
+     */
     public long filesChecked() {
         return filesChecked;
     }
 
+    /**
+     * Returns how many data rows were scanned.
+     *
+     * @return the number of rows of all data chunks that were read without failure
+     */
     public long rowsChecked() {
         return rowsChecked;
     }
 
+    @Override
+    public String toString() {
+        return "ValidationReport{issues=" + issues + "}";
+    }
+
     static final class Collector {
         private final List<ValidationIssue> issues = new ArrayList<>();
+        private final Set<String> reported = new HashSet<>();
         private long filesChecked;
         private long rowsChecked;
 
-        void error(String code, URI location, String message) {
-            issues.add(
-                    new ValidationIssue(ValidationIssue.Severity.ERROR, code, location, message));
-        }
-
-        void warning(String code, URI location, String message) {
-            issues.add(
-                    new ValidationIssue(ValidationIssue.Severity.WARNING, code, location, message));
+        void add(ValidationIssue.Kind kind, URI location, String message) {
+            if (reported.add(kind + " " + location)) {
+                issues.add(new ValidationIssue(kind, location, message));
+            }
         }
 
         void fileChecked() {
