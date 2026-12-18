@@ -52,25 +52,6 @@ public class TestDataRepositoryMetadataTest {
 
     private static final String GRAPH_FILE_SUFFIX = ".graph.yml";
 
-    private static final String LEGACY_VERTEX_LABEL_KEY =
-            "names the vertex type with the legacy key 'label'; the current key, which C++"
-                    + " VertexInfo::Load reads, is 'type'";
-
-    /**
-     * Files that the Java loader rejects today. Each one is asserted to still be rejected, so the
-     * entry has to be removed once the loader accepts the file.
-     */
-    private static final Map<String, String> KNOWN_LOAD_FAILURES = new HashMap<>();
-
-    static {
-        KNOWN_LOAD_FAILURES.put(
-                "java/ldbc_sample/csv/ldbc_sample.graph.yml", LEGACY_VERTEX_LABEL_KEY);
-        KNOWN_LOAD_FAILURES.put(
-                "java/ldbc_sample/orc/ldbc_sample.graph.yml", LEGACY_VERTEX_LABEL_KEY);
-        KNOWN_LOAD_FAILURES.put(
-                "java/ldbc_sample/parquet/ldbc_sample.graph.yml", LEGACY_VERTEX_LABEL_KEY);
-    }
-
     /**
      * Edge properties that each file declares, as {@code src_edge_dst} and property name. They
      * guard against metadata whose properties a loader silently drops.
@@ -119,22 +100,7 @@ public class TestDataRepositoryMetadataTest {
     }
 
     @Test
-    public void testKnownLoadFailureIsStillRejected() throws IOException {
-        String reason = KNOWN_LOAD_FAILURES.get(relativePath);
-        Assume.assumeNotNull(reason);
-        try {
-            load(sourceUri());
-        } catch (IllegalArgumentException expected) {
-            Assert.assertEquals(
-                    "Vertex metadata must have a non-empty field 'type'.", expected.getMessage());
-            return;
-        }
-        Assert.fail(relativePath + " now loads, drop it from KNOWN_LOAD_FAILURES: " + reason);
-    }
-
-    @Test
     public void testLoadsAndIsValidated() throws IOException {
-        assumeLoadable();
         GraphInfo graphInfo = load(sourceUri());
         Assert.assertTrue(relativePath + ": isValidated() is false", graphInfo.isValidated());
         Assert.assertTrue(
@@ -158,7 +124,6 @@ public class TestDataRepositoryMetadataTest {
 
     @Test
     public void testDumpAndReloadKeepsSemantics() throws IOException {
-        assumeLoadable();
         GraphInfo original = load(sourceUri());
         Path outputDirectory = temporaryFolder.newFolder().toPath();
         URI outputUri = outputDirectory.resolve("roundtrip.graph.yml").toUri();
@@ -181,12 +146,6 @@ public class TestDataRepositoryMetadataTest {
         Assert.assertTrue(
                 relativePath + ": reloaded isValidated() is false", reloaded.isValidated());
         assertGraphEquals(relativePath, original, reloaded);
-    }
-
-    private void assumeLoadable() {
-        Assume.assumeTrue(
-                relativePath + " is a known load failure: " + KNOWN_LOAD_FAILURES.get(relativePath),
-                !KNOWN_LOAD_FAILURES.containsKey(relativePath));
     }
 
     private URI sourceUri() {
