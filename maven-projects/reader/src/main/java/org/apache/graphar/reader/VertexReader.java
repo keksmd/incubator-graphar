@@ -204,8 +204,8 @@ public final class VertexReader {
     }
 
     /**
-     * Reads the requested properties of several vertices. Consecutive vertices of one chunk are
-     * requested as a single row range, so a batch never degrades into one request per vertex.
+     * Reads the requested properties of several vertices. Vertices with consecutive IDs share one
+     * row range per chunk and property group; the vertex count is read once for the whole batch.
      *
      * @param vertexIds the vertex IDs, in any order; duplicates are read once
      * @param properties the vertex property names to read; may be empty
@@ -225,7 +225,13 @@ public final class VertexReader {
             Objects.requireNonNull(vertexId, "Vertex IDs cannot contain null.");
             if (vertexId < 0 || vertexId >= count) {
                 throw new IllegalArgumentException(
-                        "Vertex ID is outside this vertex type: " + vertexId + '.');
+                        "Vertex ID "
+                                + vertexId
+                                + " is outside the "
+                                + count
+                                + " vertices of "
+                                + vertexInfo.getType()
+                                + ".");
             }
             selected.add(vertexId);
         }

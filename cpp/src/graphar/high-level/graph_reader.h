@@ -621,9 +621,6 @@ class EdgeIter {
         reader.next_chunk();
       }
     }
-    // seek() reports either KeyError (a short physical chunk) or IndexError
-    // (the first offset beyond the final chunk in this vertex partition).
-    // Both cases advance the iterator to the next vertex partition.
     if (st.IsKeyError() || st.IsIndexError()) {
       st = adj_list_reader_.next_chunk();
       ++global_chunk_index_;
