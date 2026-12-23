@@ -50,10 +50,12 @@ public class DatasetValidatorJsonTest {
                                 FIXTURE.resolve("LdbcSample.graph.yml").toUri(),
                                 new LocalFileSystemStringGraphInfoLoader());
 
+        assertTrue(report.toString(), report.isValid());
+        assertEquals(report.toString(), 2, report.issues().size());
         for (ValidationIssue issue : report.issues()) {
-            assertEquals(report.toString(), ValidationIssue.Kind.ROW_COUNT_MISMATCH, issue.kind());
+            assertEquals(
+                    report.toString(), ValidationIssue.Kind.LEGACY_PADDED_OFFSETS, issue.kind());
             assertTrue(report.toString(), issue.location().getPath().endsWith("/offset/chunk9"));
-            assertTrue(report.toString(), issue.message().startsWith("Offsets hold 101 rows"));
         }
         assertTrue(report.toString(), report.filesChecked() >= 72);
         assertTrue(report.toString(), report.rowsChecked() > 6626);
